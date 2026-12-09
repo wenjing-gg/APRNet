@@ -1,0 +1,8 @@
+torch
+monai>=1.4
+numpy
+scipy>=1.11
+SimpleITK
+tqdm
+pydensecrf2>=1.1
+einops
