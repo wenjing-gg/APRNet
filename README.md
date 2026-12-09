@@ -1,28 +1,52 @@
-# APRNet
+# APRNet: Anatomy-guided Progressive Pseudo-label Rectification for Semi-supervised Maxillary Sinus Segmentation
 
-**Anatomy-guided Progressive Pseudo-label Rectification for Semi-supervised Maxillary Sinus Segmentation**
+## Table of Contents
 
-![APRNet training framework](figures/framework.png)
+- [Overview](#overview)
+- [Requirements](#requirements)
+- [Training](#training)
+- [Evaluation](#evaluation)
+- [Results](#results)
 
-APRNet segments the left and right maxillary sinuses in CT and CBCT volumes with a VISTA3D backbone.
+<a id="overview"></a>
 
-1. **Anatomy-aware pretraining** learns foreground from volume-specific air masks. The loss combines the left and right probabilities.
-2. **Semantic misalignment rectification** uses labeled masks, cross-class suppression and centroid constraints to learn side identity.
-3. **Co-refinement** combines anatomical evidence and network predictions to supervise unlabeled patches alongside labeled patches.
+## 🔊 Overview
 
-## Installation
+APRNet segments the left and right maxillary sinuses in CT and cone-beam CT (CBCT) scans with limited annotations. It first learns to locate the sinuses, then uses labeled scans to distinguish the two sides. Finally, it combines anatomical cues with model predictions to refine pseudo-labels for unlabeled scans.
 
-Use Python 3.10 or later. Install PyTorch for your hardware and a C++ compiler for DenseCRF.
+![The three stages of APRNet training](figures/framework.png)
+
+<a id="requirements"></a>
+
+## 📋 Requirements
+
+Use Python 3.10 or later, PyTorch and a C++ compiler for DenseCRF. From the repository root, run
 
 ```bash
-python -m pip install -r requirements.txt
+pip install -r requirements.txt
 ```
 
-## Data
+<a id="training"></a>
 
-Place raw volumes in `images/` and masks in `labels/` under the dataset root. Use matching case IDs and NIfTI or NRRD files. Encode background as 0, left sinus as 1 and right sinus as 2. Check bilateral coverage, label order and image orientation. The last array axis must follow the anatomical left–right axis.
+## 🌈 Training
 
-Supply a split file for each run. For example, `splits.json` can contain
+### 📜 Data Preparation
+
+Organize NIfTI or NRRD files by case ID. Provide masks for labeled training cases and test cases.
+
+```text
+data/NasalSeg/
+├── images/
+├── labels/
+└── splits.json
+```
+
+Use **0** for background, **1** for the left sinus and **2** for the right sinus. The last array axis must follow the anatomical left–right direction.
+
+<details>
+<summary>Example splits.json for 20% labeled training data</summary>
+
+Use case IDs without file extensions. In this example, only case A has a training mask, and case F is reserved for testing.
 
 ```json
 {
@@ -36,53 +60,45 @@ Supply a split file for each run. For example, `splits.json` can contain
 }
 ```
 
-Keep the test cases fixed across runs. Vary the labeled subset and seed between runs, and use the same split for every method within a run.
+</details>
 
-| Dataset | Training cases | Test cases | Epochs I / II / III | Batch size |
-|---|---:|---:|---:|---:|
-| NasalSeg | 104 | 26 | 50 / 50 / 150 | 4 |
-| ToothFairy3 bilateral subset | 36 | 9 | 150 / 150 / 150 | 16 |
+### Train APRNet
 
-## Training
-
-The following Bash commands train one NasalSeg run at 20% labeling. For ToothFairy3, set `--dataset toothfairy3` and change the data path.
+Run the three stages in order. This Bash example uses NasalSeg with 20% labeled training data.
 
 ```bash
-root=data/NasalSeg
-out=outputs/run1
-args=(--dataset nasalseg --dataset-root "$root" --split-ratio 20 --output-dir "$out" --seed 1337)
+args=(--dataset nasalseg --dataset-root data/NasalSeg --split-ratio 20)
 
-python train.py --stage unsup "${args[@]}"
-python train.py --stage sup "${args[@]}" --init-checkpoint "$out/unsup_20/best_model.pth"
-python train.py --stage corefined "${args[@]}" --init-checkpoint "$out/sup_20/best_model.pth"
+python train.py "${args[@]}" --stage unsup
+python train.py "${args[@]}" --stage sup \
+  --init-checkpoint outputs/unsup_20/best_model.pth
+python train.py "${args[@]}" --stage corefined \
+  --init-checkpoint outputs/sup_20/best_model.pth
 ```
 
-Use `--split-json` to select a run-specific split file. Each stage saves its checkpoint by minimum training loss. Stage III uses the labeled training loss for selection. By default, unlabeled patches enter Stage III at epoch 11 with weight 0.25. The fusion ramp spans 30 epochs.
+For ToothFairy3, set `--dataset toothfairy3` and point `--dataset-root` to the bilateral subset.
 
-## Evaluation
+<a id="evaluation"></a>
+
+## 🌟 Evaluation
+
+Evaluate the final checkpoint and save the predicted masks and test scores.
 
 ```bash
-python eval.py --dataset-root "$root" --split-ratio 20 \
-  --checkpoint "$out/corefined_20/best_model.pth" \
-  --output-json "$out/test.json" --prediction-dir "$out/predictions"
+python eval.py --dataset-root data/NasalSeg --split-ratio 20 \
+  --checkpoint outputs/corefined_20/best_model.pth \
+  --prediction-dir outputs/predictions --output-json outputs/test.json
 ```
 
-Stages II and III use the sliding-window argmax directly. For the Stage I foreground comparison, the volume midpoint assigns sides. BSCR measures side confusion on the network's class predictions.
+<a id="results"></a>
 
-The JSON includes case scores and test means. HD95 and ASSD use pooled bidirectional surface distances in millimeters. Two empty masks have perfect overlap and zero distance. If only one is empty, overlap is zero and distance equals the field-of-view diagonal.
+## 📜 Results
 
-## Three-run statistics
+### 💡 Quantitative Comparison
 
-```bash
-python summarize.py --runs APRNet outputs/run{1,2,3}/test.json \
-  --output-json outputs/summary.json
-```
+The paper reports mean Dice across the left and right sinuses at four labeling rates (Tables II and III). Higher scores indicate better overlap.
 
-Add one `--runs METHOD FILE1 FILE2 FILE3` group per competing method for the same dataset and labeling ratio. The script reports the mean and sample standard deviation of the three test means. It averages each case across runs for two-sided paired t-tests against the strongest competitor per metric and side, then applies Benjamini–Hochberg correction across 12 tests.
-
-## Paper results (bilateral mDice)
-
-| Dataset | 5% | 10% | 20% | 50% |
-|---|---:|---:|---:|---:|
-| NasalSeg (Table II) | 0.9138 | 0.9347 | 0.9511 | 0.9587 |
-| ToothFairy3 bilateral subset (Table III) | 0.7827 | 0.8708 | 0.9373 | 0.9397 |
+| Dataset | 5% labeled | 10% labeled | 20% labeled | 50% labeled |
+| --- | ---: | ---: | ---: | ---: |
+| NasalSeg | 0.9138 | 0.9347 | 0.9511 | **0.9587** |
+| ToothFairy3 (bilateral subset) | 0.7827 | 0.8708 | 0.9373 | **0.9397** |
